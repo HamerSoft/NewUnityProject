@@ -26,9 +26,8 @@ die() {
 }
 
 usage() {
+    printf 'Usage: %s\n\n' "$PROGRAM"
     cat <<'EOF'
-Usage: ./generate.sh
-
 Interactive generator for a Unity package development repository.
 
 Prompts for:
@@ -349,6 +348,17 @@ version_matches_target() {
             return 1
             ;;
     esac
+}
+
+# Unity 6 releases use the 6000.x version line (Unity 6.0-6.6).
+is_unity6_version() {
+    local version=$1 major rest minor
+    major=${version%%.*}
+    rest=${version#*.}
+    minor=${rest%%.*}
+    [[ $major =~ ^[0-9]+$ ]] || major=0
+    [[ $minor =~ ^[0-9]+$ ]] || minor=0
+    (( major == 6000 && minor < 7 ))
 }
 
 resolve_editor() {
@@ -832,6 +842,9 @@ while :; do
     break
 done
 
+# Default for CI prompt (set after tests prompt is known).
+INCLUDE_CI=0
+
 while :; do
     read -r -p "Company name (for com.<company>.<project>): " COMPANY_RAW
     COMPANY_ID_PART=$(printf '%s' "$COMPANY_RAW" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')
@@ -876,6 +889,7 @@ else
 fi
 if ask_yes_no 'Include the Editor assembly?' y; then INCLUDE_EDITOR=1; else INCLUDE_EDITOR=0; fi
 if ask_yes_no 'Include EditMode and PlayMode tests?' y; then INCLUDE_TESTS=1; else INCLUDE_TESTS=0; fi
+if (( INCLUDE_TESTS )) && ask_yes_no 'Include GitHub CI workflows (GameCI package tests)?' y; then INCLUDE_CI=1; else INCLUDE_CI=0; fi
 
 printf '\nRepository details:\n'
 ask_value 'Copyright holder' "$COMPANY_DISPLAY" COPYRIGHT_HOLDER
@@ -1156,12 +1170,81 @@ if (( ENABLE_LFS )); then
 *.tga filter=lfs diff=lfs merge=lfs -text
 *.mp4 filter=lfs diff=lfs merge=lfs -text
 *.bytes filter=lfs diff=lfs merge=lfs -text
-*.json filter=lfs diff=lfs merge=lfs -text
-*.md filter=lfs diff=lfs merge=lfs -text
-# UPM/project metadata must stay plain text so Unity can parse it directly.
-${PACKAGE_FOLDER}/package.json -filter -diff -merge -text
-**/Packages/manifest.json -filter -diff -merge -text
-**/Packages/packages-lock.json -filter -diff -merge -text
+# JSON and Markdown stay plain text: GitHub renders them, and Unity reads UPM
+# metadata (package.json, manifest.json, packages-lock.json) directly from disk.
+EOF
+fi
+
+if (( INCLUDE_CI )); then
+    if is_unity6_version "$MONO_VERSION"; then
+        CI_UNITY_VERSION=$MONO_VERSION
+        CI_VERSION_NOTE="GameCI package tests run on Unity $CI_UNITY_VERSION only (Unity 7 is excluded until GameCI supports it)."
+    else
+        # The resolved Mono-side editor is pre-6.7 but not on the Unity 6 (6000.x) line
+        # (e.g. 2022/2021). Fall back to the newest Unity 6 release for GameCI, which
+        # does not support Unity 7 yet.
+        RESOLVED_CI=""
+        out=$(unity releases --limit 500 --format tsv) || die "Could not query Unity releases for CI version selection."
+        while IFS=$'\t' read -r version _; do
+            [[ $version == Version || -z $version || $version == *-* ]] && continue
+            is_unity6_version "$version" || continue
+            if [[ -z $RESOLVED_CI ]] || version_gt "$version" "$RESOLVED_CI"; then
+                RESOLVED_CI=$version
+            fi
+        done <<< "$out"
+        [[ -n $RESOLVED_CI ]] || die "CI workflows requested, but no Unity 6 (6000.x, < 6.7) release was found for GameCI. Re-run without CI workflows or ensure a Unity 6 release is available."
+        CI_UNITY_VERSION=$RESOLVED_CI
+        CI_VERSION_NOTE="GameCI package tests run on Unity $CI_UNITY_VERSION only. The Mono project uses $MONO_VERSION, but GameCI workflows are limited to Unity 6 (Unity 7 is excluded until GameCI supports it)."
+    fi
+
+    mkdir -p "$ROOT_DIR/.github/workflows"
+    cat > "$ROOT_DIR/.github/workflows/package-tests.yml" <<EOF
+name: Package Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: \${{ matrix.testMode }} tests (\${{ matrix.unityVersion }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        projectPath:
+          - $PACKAGE_FOLDER
+        unityVersion:
+          - $CI_UNITY_VERSION
+        testMode:
+          - editmode
+          - playmode
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: game-ci/unity-test-runner@v4
+        id: tests
+        env:
+          UNITY_LICENSE: \${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: \${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: \${{ secrets.UNITY_PASSWORD }}
+        with:
+          packageMode: true
+          projectPath: \${{ matrix.projectPath }}
+          unityVersion: \${{ matrix.unityVersion }}
+          testMode: \${{ matrix.testMode }}
+          artifactsPath: \${{ matrix.testMode }}-artifacts
+          githubToken: \${{ secrets.GITHUB_TOKEN }}
+          checkName: \${{ matrix.testMode }} Test Results
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Test results for \${{ matrix.testMode }}
+          path: \${{ steps.tests.outputs.artifactsPath }}
+          retention-days: 14
 EOF
 fi
 
@@ -1173,6 +1256,13 @@ fi
 docs_test_step=""
 if (( INCLUDE_TESTS )); then
     docs_test_step=$'\n'"4. Run the EditMode and PlayMode tests in either project with the Unity Test Runner."
+fi
+
+ci_structure_row=""
+ci_section=""
+if (( INCLUDE_CI )); then
+    ci_structure_row=$'\n'"| \`.github/workflows/\` | GameCI package test workflows (EditMode + PlayMode) |"
+    ci_section=$(printf '\n## CI\n\n%s\n\nThe workflow uses [GameCI](https://game.ci/) `unity-test-runner` in package mode and runs against the package (`%s`) only, not the Unity projects. It runs EditMode and PlayMode tests on Unity %s.\n\nConfigure these repository secrets before running the workflow:\n\n- `UNITY_LICENSE`\n- `UNITY_EMAIL`\n- `UNITY_PASSWORD`\n' "$CI_VERSION_NOTE" "$PACKAGE_FOLDER" "$CI_UNITY_VERSION")
 fi
 
 cat > "$ROOT_DIR/README.md" <<EOF
@@ -1190,7 +1280,7 @@ Unity editor generations.
 | \`$CLR_FOLDER/\` | Unity 7+ project (editor \`$CLR_VERSION\`), product name \`$CLR_PRODUCT\` |
 | \`$MONO_FOLDER/\` | pre-6.7 Mono project (editor \`$MONO_VERSION\`), product name \`$MONO_PRODUCT\` |
 | \`$PACKAGE_FOLDER/\` | The UPM package, display name \`$PACKAGE_DISPLAY\` |
-| \`Docs/\` | Additional documentation |
+| \`Docs/\` | Additional documentation |$ci_structure_row
 
 ## Package binding
 
@@ -1211,7 +1301,7 @@ or cloned anywhere without editing the manifests.
 
 Use \`unity open <project-path>\` from the new Unity CLI to open a project with
 its pinned editor version.
-$readme_notes_section
+$ci_section$readme_notes_section
 EOF
 
 # ---------------------------------------------------------------------------
