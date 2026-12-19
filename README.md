@@ -23,11 +23,25 @@ continuing. Project creation will then require installing that editor first
 - No `jq`, Python, or other JSON tooling — the CLI is used with `--format tsv`
   and `--format json`, and file patching is done with `awk`/`sed`/`tr`.
 
+## Install
+
+Install the generator as the `nup` (New Unity Project) command in `~/.local/bin`:
+
+```bash
+./install.sh
+```
+
+This creates a symlink, so edits to `generate.sh` take effect immediately. Use
+`./install.sh --dir DIR` for a different directory, or `./install.sh --uninstall`
+to remove the symlink. Set `NUP_INSTALL_DIR` to change the default destination.
+
 ## Usage
 
 ```bash
-./generate.sh
+nup
 ```
+
+The script can still be run directly with `./generate.sh`.
 
 You will be asked for (most have defaults — press Enter to accept):
 
@@ -36,7 +50,8 @@ You will be asked for (most have defaults — press Enter to accept):
 2. **Package metadata**: version, description, comma-separated keywords, git
    URI, author email and author URL.
 3. **Optional package content**: `Samples~/Example`, the sample declaration in
-   `package.json`, the Editor assembly, and EditMode/PlayMode tests.
+   `package.json`, the Editor assembly, EditMode/PlayMode tests, and optional
+   GitHub CI workflows (GameCI package tests + package release on merge to main).
 4. **Repository details**: copyright holder and year, a license chosen from
    MIT / Apache-2.0 / BSD-3-Clause / Proprietary / None, application identifier,
    extra root `README.md` notes, and optional Git LFS rules.
@@ -69,6 +84,7 @@ FancyProject/
 │   │   └── PlayMode/      # PlayMode asmdef + sample NUnit test (optional)
 │   └── Samples~/Example/  # optional sample
 ├── Docs/                  # additional documentation
+├── .github/workflows/    # optional GameCI test + package release workflows
 ├── .gitignore             # repository-level editor/OS ignores
 └── .gitattributes         # only when Git LFS is enabled
 ```
@@ -94,9 +110,10 @@ package requires a newer API.
   the root `LICENSE.md`.
 - The root `.gitignore` covers repository-level files; each Unity project also
   gets an in-project `.gitignore` for Unity-generated output.
-- When Git LFS is enabled, `.gitattributes` covers common binaries plus
-  `.bytes`, `.json`, and `.md`. UPM metadata (`package.json`, `manifest.json`,
-  `packages-lock.json`) is explicitly excluded from LFS so Unity can parse it.
+- When Git LFS is enabled, `.gitattributes` covers common binaries and `.bytes`
+  only. `.json` and `.md` are deliberately left as plain text so GitHub renders
+  them and Unity can read UPM metadata (`package.json`, `manifest.json`,
+  `packages-lock.json`) directly.
 - Unity generates `.meta` files on first import, so they are not pre-created.
 - For URP templates, the generator normalizes `URPProjectSettings.asset`'s
   `m_LastMaterialVersion` to the material upgrader count in the URP package the
