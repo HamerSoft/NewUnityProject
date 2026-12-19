@@ -1246,6 +1246,49 @@ jobs:
           path: \${{ steps.tests.outputs.artifactsPath }}
           retention-days: 14
 EOF
+
+    cat > "$ROOT_DIR/.github/workflows/package-release.yml" <<EOF
+name: Package Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read package version
+        id: package
+        run: |
+          VERSION=\$(python3 -c "import json; print(json.load(open('$PACKAGE_FOLDER/package.json'))['version'])")
+          echo "version=\$VERSION" >> "\$GITHUB_OUTPUT"
+          echo "tag=v\$VERSION" >> "\$GITHUB_OUTPUT"
+
+      - name: Build package archive
+        run: |
+          mkdir -p dist
+          zip -r "dist/$PACKAGE_FOLDER-\${{ steps.package.outputs.version }}.zip" "$PACKAGE_FOLDER"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          TAG="\${{ steps.package.outputs.tag }}"
+          ARCHIVE="dist/$PACKAGE_FOLDER-\${{ steps.package.outputs.version }}.zip"
+          if gh release view "\$TAG" >/dev/null 2>&1; then
+            gh release upload "\$TAG" "\$ARCHIVE" --clobber
+          else
+            gh release create "\$TAG" "\$ARCHIVE" --target "\${{ github.sha }}" --title "$PACKAGE_DISPLAY \$TAG" --generate-notes
+          fi
+EOF
 fi
 
 readme_notes_section=""
@@ -1261,8 +1304,8 @@ fi
 ci_structure_row=""
 ci_section=""
 if (( INCLUDE_CI )); then
-    ci_structure_row=$'\n'"| \`.github/workflows/\` | GameCI package test workflows (EditMode + PlayMode) |"
-    ci_section=$(printf '\n## CI\n\n%s\n\nThe workflow uses [GameCI](https://game.ci/) `unity-test-runner` in package mode and runs against the package (`%s`) only, not the Unity projects. It runs EditMode and PlayMode tests on Unity %s.\n\nConfigure these repository secrets before running the workflow:\n\n- `UNITY_LICENSE`\n- `UNITY_EMAIL`\n- `UNITY_PASSWORD`\n' "$CI_VERSION_NOTE" "$PACKAGE_FOLDER" "$CI_UNITY_VERSION")
+    ci_structure_row=$'\n'"| \`.github/workflows/\` | GameCI package test and release workflows |"
+    ci_section=$(printf '\n## CI\n\n%s\n\n`package-tests.yml` uses [GameCI](https://game.ci/) `unity-test-runner` in package mode and runs against the package (`%s`) only, not the Unity projects. It runs EditMode and PlayMode tests on Unity %s.\n\n`package-release.yml` runs on pushes to `main` and creates/updates a GitHub release tagged from `%s/package.json` version. The release archive contains only the `%s/` folder (the Unity projects are not included).\n\nConfigure these repository secrets before running the test workflow:\n\n- `UNITY_LICENSE`\n- `UNITY_EMAIL`\n- `UNITY_PASSWORD`\n' "$CI_VERSION_NOTE" "$PACKAGE_FOLDER" "$CI_UNITY_VERSION" "$PACKAGE_FOLDER" "$PACKAGE_FOLDER")
 fi
 
 cat > "$ROOT_DIR/README.md" <<EOF

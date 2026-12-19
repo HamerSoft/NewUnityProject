@@ -51,7 +51,7 @@ You will be asked for (most have defaults — press Enter to accept):
    URI, author email and author URL.
 3. **Optional package content**: `Samples~/Example`, the sample declaration in
    `package.json`, the Editor assembly, EditMode/PlayMode tests, and optional
-   GitHub CI workflows (GameCI package tests).
+   GitHub CI workflows (GameCI package tests + package release on merge to main).
 4. **Repository details**: copyright holder and year, a license chosen from
    MIT / Apache-2.0 / BSD-3-Clause / Proprietary / None, application identifier,
    extra root `README.md` notes, and optional Git LFS rules.
@@ -84,7 +84,7 @@ FancyProject/
 │   │   └── PlayMode/      # PlayMode asmdef + sample NUnit test (optional)
 │   └── Samples~/Example/  # optional sample
 ├── Docs/                  # additional documentation
-├── .github/workflows/    # optional GameCI package test workflow
+├── .github/workflows/    # optional GameCI test + package release workflows
 ├── .gitignore             # repository-level editor/OS ignores
 └── .gitattributes         # only when Git LFS is enabled
 ```
