@@ -30,7 +30,7 @@ Install generate.sh as the 'nup' (New Unity Project) command.
 
 Options:
   -d, --dir DIR    Install into DIR instead of the default location
-  -f, --force      Accepted for compatibility (existing installs are replaced by default)
+  -f, --force      Replace an existing 'nup' symlink or file
   -u, --uninstall  Remove the installed symlink
   -h, --help       Show this help and exit
 
@@ -98,9 +98,11 @@ if [[ -L $TARGET ]]; then
     if [[ $current == "$SOURCE" ]]; then
         printf 'Already installed: %s -> %s\n' "$TARGET" "$SOURCE"
     else
+        $force || die "'$TARGET' is a symlink to '$current'. Use --force to replace it."
         rm -- "$TARGET"
     fi
 elif [[ -e $TARGET ]]; then
+    $force || die "'$TARGET' already exists. Use --force to replace it."
     if [[ -d $TARGET ]]; then
         die "'$TARGET' is a directory. Remove it manually before installing."
     fi
