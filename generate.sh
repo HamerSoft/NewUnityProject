@@ -1268,6 +1268,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Read package version
         id: package
@@ -1275,6 +1278,71 @@ jobs:
           VERSION=\$(python3 -c "import json; print(json.load(open('$PACKAGE_FOLDER/package.json'))['version'])")
           echo "version=\$VERSION" >> "\$GITHUB_OUTPUT"
           echo "tag=v\$VERSION" >> "\$GITHUB_OUTPUT"
+
+      - name: Generate changelog from conventional commits
+        id: changelog
+        env:
+          TAG: \${{ steps.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          PREV_TAG=\$(git tag --list 'v*' --sort=-version:refname | grep -vx "\$TAG" | head -n1 || true)
+          mkdir -p dist
+          if [ -n "\$PREV_TAG" ]; then
+            RANGE="\$PREV_TAG..HEAD"
+            printf 'Changes since %s.\n\n' "\$PREV_TAG" > dist/release-notes.md
+          else
+            RANGE="HEAD"
+            printf 'Initial release.\n\n' > dist/release-notes.md
+          fi
+
+          FEAT=""; FIX=""; PERF=""; REFACTOR=""; DOCS=""; TESTS=""; BUILD=""; CI_SEC=""; CHORE=""; OTHER=""
+          while IFS= read -r subject || [ -n "\$subject" ]; do
+            [ -n "\$subject" ] || continue
+            type="other"; entry="\$subject"
+            if [[ "\$subject" =~ ^([a-z]+)(\(([^)]+)\))?(!)?:[[:space:]](.+)$ ]]; then
+              type="\${BASH_REMATCH[1]}"
+              scope="\${BASH_REMATCH[3]}"
+              bang="\${BASH_REMATCH[4]}"
+              desc="\${BASH_REMATCH[5]}"
+              entry="\$desc"
+              if [ -n "\$scope" ]; then entry="**\${scope}:** \$entry"; fi
+              if [ -n "\$bang" ]; then entry="⚠️ BREAKING: \$entry"; fi
+            fi
+            case "\$type" in
+              feat) FEAT+="- \${entry}"\$'\n' ;;
+              fix) FIX+="- \${entry}"\$'\n' ;;
+              perf) PERF+="- \${entry}"\$'\n' ;;
+              refactor) REFACTOR+="- \${entry}"\$'\n' ;;
+              docs) DOCS+="- \${entry}"\$'\n' ;;
+              test|tests) TESTS+="- \${entry}"\$'\n' ;;
+              build) BUILD+="- \${entry}"\$'\n' ;;
+              ci) CI_SEC+="- \${entry}"\$'\n' ;;
+              chore|style) CHORE+="- \${entry}"\$'\n' ;;
+              revert|*) OTHER+="- \${entry}"\$'\n' ;;
+            esac
+          done < <(git log --pretty=format:'%s' "\$RANGE")
+
+          append_section() {
+            local title="\$1" body="\$2"
+            if [ -n "\$body" ]; then
+              printf '## %s\n%s\n' "\$title" "\$body" >> dist/release-notes.md
+            fi
+          }
+          append_section "Features" "\$FEAT"
+          append_section "Bug Fixes" "\$FIX"
+          append_section "Performance" "\$PERF"
+          append_section "Refactoring" "\$REFACTOR"
+          append_section "Documentation" "\$DOCS"
+          append_section "Tests" "\$TESTS"
+          append_section "Build" "\$BUILD"
+          append_section "CI" "\$CI_SEC"
+          append_section "Chores" "\$CHORE"
+          append_section "Other Changes" "\$OTHER"
+
+          if ! grep -q '^## ' dist/release-notes.md; then
+            printf 'No notable conventional-commit changes found.\n' >> dist/release-notes.md
+          fi
+          echo "Wrote dist/release-notes.md"
 
       - name: Build package archive
         run: |
@@ -1287,10 +1355,12 @@ jobs:
         run: |
           TAG="\${{ steps.package.outputs.tag }}"
           ARCHIVE="dist/$PACKAGE_FOLDER-\${{ steps.package.outputs.version }}.zip"
+          NOTES="dist/release-notes.md"
           if gh release view "\$TAG" >/dev/null 2>&1; then
             gh release upload "\$TAG" "\$ARCHIVE" --clobber
+            gh release edit "\$TAG" --notes-file "\$NOTES"
           else
-            gh release create "\$TAG" "\$ARCHIVE" --target "\${{ github.sha }}" --title "$PACKAGE_DISPLAY \$TAG" --generate-notes
+            gh release create "\$TAG" "\$ARCHIVE" --target "\${{ github.sha }}" --title "$PACKAGE_DISPLAY \$TAG" --notes-file "\$NOTES"
           fi
 EOF
 fi
@@ -1309,7 +1379,7 @@ ci_structure_row=""
 ci_section=""
 if (( INCLUDE_CI )); then
     ci_structure_row=$'\n'"| \`.github/workflows/\` | GameCI package test and release workflows |"
-    ci_section=$(printf '\n## CI\n\n%s\n\n`package-tests.yml` uses [GameCI](https://game.ci/) `unity-test-runner` in package mode and runs against the package (`%s`) only, not the Unity projects. It runs EditMode and PlayMode tests on Unity %s.\n\n`package-release.yml` runs on pushes to `main` and creates/updates a GitHub release tagged from `%s/package.json` version. The release archive contains only the `%s/` folder (the Unity projects are not included).\n\nConfigure these repository secrets before running the test workflow:\n\n- `UNITY_LICENSE`\n- `UNITY_EMAIL`\n- `UNITY_PASSWORD`\n' "$CI_VERSION_NOTE" "$PACKAGE_FOLDER" "$CI_UNITY_VERSION" "$PACKAGE_FOLDER" "$PACKAGE_FOLDER")
+    ci_section=$(printf '\n## CI\n\n%s\n\n`package-tests.yml` uses [GameCI](https://game.ci/) `unity-test-runner` in package mode and runs against the package (`%s`) only, not the Unity projects. It runs EditMode and PlayMode tests on Unity %s.\n\n`package-release.yml` runs on pushes to `main` and creates/updates a GitHub release tagged from `%s/package.json` version. It generates release notes from conventional commits (since the previous `v*` tag) and uploads them with the release. The release archive contains only the `%s/` folder (the Unity projects are not included).\n\nConfigure these repository secrets before running the test workflow:\n\n- `UNITY_LICENSE`\n- `UNITY_EMAIL`\n- `UNITY_PASSWORD`\n' "$CI_VERSION_NOTE" "$PACKAGE_FOLDER" "$CI_UNITY_VERSION" "$PACKAGE_FOLDER" "$PACKAGE_FOLDER")
 fi
 
 cat > "$ROOT_DIR/README.md" <<EOF
